@@ -45,6 +45,23 @@ static void log_error_if_nonzero(const char *message, int error_code)
     }
 }
 
+
+// 新增一个任务，定时发送数据
+static void mqtt_publish_task(void *pvParameters)
+{
+    esp_mqtt_client_handle_t client = (esp_mqtt_client_handle_t)pvParameters;
+    int count = 0;
+    char payload[64];
+
+    while (1) {
+        snprintf(payload, sizeof(payload), "Hello %d from ESP32", count++);
+        int msg_id = esp_mqtt_client_publish(client, "/topic/test", payload, 0, 1, 0);
+        ESP_LOGI(TAG, "Publish plain message: %s (msg_id=%d)", payload, msg_id);
+        vTaskDelay(pdMS_TO_TICKS(5000)); // 每 5 秒发一次
+    }
+}
+
+
 /*
  * @brief Event handler registered to receive MQTT events
  *
@@ -72,6 +89,9 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
         msg_id = esp_mqtt_client_unsubscribe(client, "/topic/qos1");
         ESP_LOGI(TAG, "sent unsubscribe successful, msg_id=%d", msg_id);
+
+        esp_mqtt_client_subscribe(client, "/topic/test", 1);
+        xTaskCreate(mqtt_publish_task, "mqtt_pub_task", 4096, client, 5, NULL);
         break;
     case MQTT_EVENT_DISCONNECTED:
         ESP_LOGI(TAG, "MQTT_EVENT_DISCONNECTED");
@@ -112,7 +132,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 static void mqtt_app_start(void)
 {
   const esp_mqtt_client_config_t mqtt_cfg = {
-    .broker.address.uri = "mqtts://test.mosquitto.org:8884",
+    .broker.address.uri = "mqtts://192.168.1.6:8883",
     .broker.verification.certificate = (const char *)server_cert_pem_start,
     .credentials = {
       .authentication = {
@@ -128,6 +148,76 @@ static void mqtt_app_start(void)
     esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
     esp_mqtt_client_start(client);
 }
+
+#define WIFI_SSID      "Wisefido"      // <-- 替换为你的 Wi-Fi 名称
+#define WIFI_PASSWORD  "19790801"  // <-- 替换为你的 Wi-Fi 密码
+
+static const char *TAG_WIFI = "WIFI_CONNECT";
+
+static void wifi_event_handler(void* arg, esp_event_base_t event_base,
+                                int32_t event_id, void* event_data)
+{
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        // 断开后重连
+        ESP_LOGI(TAG_WIFI, "Wi-Fi disconnected, trying to reconnect...");
+        vTaskDelay(pdMS_TO_TICKS(5000)); // 等待 5 秒重试
+        esp_wifi_connect();
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
+        ESP_LOGI(TAG_WIFI, "Got IP address: " IPSTR, IP2STR(&event->ip_info.ip));
+        
+        // 【关键修改：在这里启动 MQTT 客户端】
+        //mqtt_app_start(); 
+    }
+}
+
+static void wifi_init_sta(void)
+{
+    // 【关键修改：添加 Wi-Fi 栈初始化】
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg)); 
+
+    // 注册 Wi-Fi 和 IP 事件处理器
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
+
+    // 配置 Wi-Fi
+    wifi_config_t wifi_config = {
+        .sta = {
+            .ssid = WIFI_SSID,                 // Wi-Fi 名称（你的路由器 SSID）
+            .password = WIFI_PASSWORD,         // Wi-Fi 密码
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK, // 最低认证方式要求，这里是 WPA2-PSK
+            .pmf_cfg = {.capable = true, .required = false}, // 是否支持 802.11w 安全保护（PMF）
+            .listen_interval = 0               // STA 模式下省电监听间隔，0 表示不省电，实时接收数据
+        },
+    };
+
+
+    // 设置 Wi-Fi 模式和配置
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA) );
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config) );
+    
+    // 启动 Wi-Fi 连接过程
+    ESP_ERROR_CHECK(esp_wifi_start() );
+
+    ESP_LOGI(TAG_WIFI, "Wi-Fi initialization finished.");
+}
+
+// 新增：读取并打印当前 STA 配置
+static void print_wifi_config(const char *when)
+{
+    wifi_config_t cfg;
+    esp_err_t err = esp_wifi_get_config(WIFI_IF_STA, &cfg);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG_WIFI, "%s - STA config: SSID=\"%s\" Password=\"%s\"",
+                 when, (char *)cfg.sta.ssid, (char *)cfg.sta.password);
+    } else {
+        ESP_LOGE(TAG_WIFI, "%s - esp_wifi_get_config failed: %s", when, esp_err_to_name(err));
+    }
+}
+
 
 void app_main(void)
 {
@@ -150,6 +240,7 @@ void app_main(void)
      * examples/protocols/README.md for more information about this function.
      */
     ESP_ERROR_CHECK(example_connect());
-
-    mqtt_app_start();
+    //wifi_init_sta();
+     print_wifi_config("After GOT_IP￥￥￥￥￥￥￥￥￥￥￥￥￥￥￥");
+    mqtt_app_start(); 
 }
