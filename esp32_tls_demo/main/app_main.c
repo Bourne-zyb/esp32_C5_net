@@ -149,18 +149,20 @@ static void mqtt_app_start(void)
     esp_mqtt_client_start(client);
 }
 
-#define WIFI_SSID      "Wisefido"      // <-- 替换为你的 Wi-Fi 名称
-#define WIFI_PASSWORD  "19790801"  // <-- 替换为你的 Wi-Fi 密码
+
 
 static const char *TAG_WIFI = "WIFI_CONNECT";
 
+// 在文件开头添加一个标志位
+static bool mqtt_started = false;
+
+// 修改 wifi_event_handler
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        // 断开后重连
         ESP_LOGI(TAG_WIFI, "Wi-Fi disconnected, trying to reconnect...");
         vTaskDelay(pdMS_TO_TICKS(5000)); // 等待 5 秒重试
         esp_wifi_connect();
@@ -168,42 +170,15 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         ESP_LOGI(TAG_WIFI, "Got IP address: " IPSTR, IP2STR(&event->ip_info.ip));
         
-        // 【关键修改：在这里启动 MQTT 客户端】
-        //mqtt_app_start(); 
+        // 只在首次获取 IP 时启动 MQTT
+        if (!mqtt_started) {
+            mqtt_started = true;
+            mqtt_app_start();
+        }
     }
 }
 
-static void wifi_init_sta(void)
-{
-    // 【关键修改：添加 Wi-Fi 栈初始化】
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg)); 
 
-    // 注册 Wi-Fi 和 IP 事件处理器
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
-
-    // 配置 Wi-Fi
-    wifi_config_t wifi_config = {
-        .sta = {
-            .ssid = WIFI_SSID,                 // Wi-Fi 名称（你的路由器 SSID）
-            .password = WIFI_PASSWORD,         // Wi-Fi 密码
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK, // 最低认证方式要求，这里是 WPA2-PSK
-            .pmf_cfg = {.capable = true, .required = false}, // 是否支持 802.11w 安全保护（PMF）
-            .listen_interval = 0               // STA 模式下省电监听间隔，0 表示不省电，实时接收数据
-        },
-    };
-
-
-    // 设置 Wi-Fi 模式和配置
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA) );
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config) );
-    
-    // 启动 Wi-Fi 连接过程
-    ESP_ERROR_CHECK(esp_wifi_start() );
-
-    ESP_LOGI(TAG_WIFI, "Wi-Fi initialization finished.");
-}
 
 // 新增：读取并打印当前 STA 配置
 static void print_wifi_config(const char *when)
@@ -218,6 +193,49 @@ static void print_wifi_config(const char *when)
     }
 }
 
+// 添加 WiFi 配置定义
+#define WIFI_SSID      "Wisefido"
+#define WIFI_PASSWORD  "19790801"
+
+static void wifi_init_sta(void)
+{
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    // 注册事件处理程序
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT,
+                                                      ESP_EVENT_ANY_ID,
+                                                      &wifi_event_handler,
+                                                      NULL,
+                                                      NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
+                                                      IP_EVENT_STA_GOT_IP,
+                                                      &wifi_event_handler,
+                                                      NULL,
+                                                      NULL));
+
+    // 设置 WiFi 配置
+    wifi_config_t wifi_config = {
+        .sta = {
+            .ssid = WIFI_SSID,
+            .password = WIFI_PASSWORD,
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+        },
+    };
+
+    // 打印即将设置的配置
+    ESP_LOGI(TAG_WIFI, "Setting WiFi configuration SSID %s...", wifi_config.sta.ssid);
+    
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    print_wifi_config("After WiFi Init");
+}
 
 void app_main(void)
 {
@@ -232,15 +250,15 @@ void app_main(void)
     esp_log_level_set("outbox", ESP_LOG_VERBOSE);
 
     ESP_ERROR_CHECK(nvs_flash_init());
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // ESP_ERROR_CHECK(esp_netif_init());
+    // ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     /* This helper function configures Wi-Fi or Ethernet, as selected in menuconfig.
      * Read "Establishing Wi-Fi or Ethernet Connection" section in
      * examples/protocols/README.md for more information about this function.
      */
-    ESP_ERROR_CHECK(example_connect());
-    //wifi_init_sta();
+    // ESP_ERROR_CHECK(example_connect());
+    wifi_init_sta();
      print_wifi_config("After GOT_IP￥￥￥￥￥￥￥￥￥￥￥￥￥￥￥");
-    mqtt_app_start(); 
+    //mqtt_app_start(); 
 }
